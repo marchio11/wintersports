@@ -1,6 +1,6 @@
 // Vista Calendario: "Oggi in gara", prossime gare, settimana, mese.
 import { store, savePref, toast } from '../app.js';
-import { SPORTS, dayKey, dayLong, dayShort, monthLabel, todayKey, addDays, keyToDate, relativeDay, esc } from '../format.js';
+import { SPORTS, dayKey, dayLong, dayShort, monthLabel, todayKey, addDays, keyToDate, relativeDay, esc, time } from '../format.js';
 import { filtersBar, bindFilters, applyFilters, raceRow } from './common.js';
 
 const MODES = { next: 'Prossime', week: 'Settimana', month: 'Mese' };
@@ -99,9 +99,21 @@ function monthView(races) {
 }
 
 function sourceWarnings(cal) {
-  const bad = Object.entries(cal.sources || {}).filter(([s, v]) => v && v.ok === false && v.updatedAt);
+  const bad = Object.entries(cal.sources || {}).filter(([, v]) => v && v.ok === false && v.updatedAt);
   if (!bad.length) return '';
-  return `<p class="warn">⚠️ Aggiornamento non riuscito per ${bad.map(([s]) => SPORTS[s]?.name || s).join(', ')}: mostro l'ultimo dato valido.</p>`;
+  // FIS che rifiuta le richieste: messaggio dedicato con l'ora del prossimo tentativo
+  const fis = bad.filter(([, v]) => /FIS rifiuta/.test(v.error || ''));
+  const other = bad.filter(([, v]) => !/FIS rifiuta/.test(v.error || ''));
+  let html = '';
+  if (fis.length) {
+    const until = (fis[0][1].error.match(/fino a (\S+)/) || [])[1];
+    const when = until && !Number.isNaN(Date.parse(until)) ? ` Nuovo tentativo ${dayShort(until)} alle ${time(until)}.` : '';
+    html += `<p class="warn">⚠️ Il sito FIS al momento non risponde all'app: ${fis.map(([s]) => SPORTS[s]?.short || s).join(', ')} mostrano l'ultimo dato disponibile.${when}</p>`;
+  }
+  if (other.length) {
+    html += `<p class="warn">⚠️ Aggiornamento non riuscito per ${other.map(([s]) => SPORTS[s]?.name || s).join(', ')}: mostro l'ultimo dato valido.</p>`;
+  }
+  return html;
 }
 
 export function renderCalendar(view) {

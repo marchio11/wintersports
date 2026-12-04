@@ -14,6 +14,35 @@ const CALENDAR_EVERY = 6 * 3600e3;   // il calendario cambia raramente
 const HOT_EVERY = 9 * 60e3;          // tappe in corso / imminenti: a ogni tick
 const COLD_EVERY = DAY;              // tutte le altre: una volta al giorno
 const STANDINGS_EVERY = 12 * 3600e3;
+const BLOCK_BASE = 6 * 3600e3;      // se FIS rifiuta (403/429): pausa di 6 ore, poi 12, poi 24
+const BLOCK_MAX = 24 * 3600e3;
+
+export class FisBlockedError extends Error {}
+
+/**
+ * Fetch verso FIS con rispetto dei rifiuti: al primo 403/429 tutte le richieste FIS
+ * (di tutti gli sport) si fermano fino a state.fisBlock.until, con pausa crescente.
+ * Lo stato è condiviso: ctx.state.fisBlock = { until, strikes, status }.
+ */
+export function makeFisFetch(state, now, stats) {
+  return async function fisFetch(url) {
+    const block = state.fisBlock;
+    if (block && now < block.until) {
+      throw new FisBlockedError(`FIS rifiuta le richieste (HTTP ${block.status}): in pausa fino a ${new Date(block.until).toISOString()}`);
+    }
+    const res = await fetchText(url);
+    stats.fetched++;
+    if (res.status === 403 || res.status === 429) {
+      const strikes = (block?.strikes || 0) + 1;
+      state.fisBlock = { until: now + Math.min(BLOCK_BASE * 2 ** (strikes - 1), BLOCK_MAX), strikes, status: res.status, since: block?.since || now };
+      stats.failed = (stats.failed || 0) + 1;
+      throw new FisBlockedError(`FIS rifiuta le richieste (HTTP ${res.status}): in pausa fino a ${new Date(state.fisBlock.until).toISOString()}`);
+    }
+    if (!res.ok) stats.failed = (stats.failed || 0) + 1;
+    else if (block) delete state.fisBlock; // FIS risponde di nuovo
+    return res;
+  };
+}
 
 const dayMs = (iso) => (iso ? Date.parse(`${iso}T12:00:00Z`) : NaN);
 
@@ -41,8 +70,10 @@ export function makeFisUpdater(mod) {
     const st = (ctx.state[mod.SPORT] ||= {});
     st.detailsAt ||= {};
     const budget = ctx.budget.fis || { details: 3, results: 3 };
-    const stats = { fetched: 0, events: 0, details: 0, resultsWritten: 0, discovered: 0, calendarWritten: false };
+    const stats = { fetched: 0, failed: 0, events: 0, details: 0, resultsWritten: 0, discovered: 0, calendarWritten: false };
     const errors = [];
+    const fisFetch = makeFisFetch(ctx.state, now, stats);
+    const blocked = (e) => e instanceof FisBlockedError;
 
     const key = KEYS.calendar(mod.SPORT);
     const stored = await getJson(kv, key, []);
@@ -54,8 +85,7 @@ export function makeFisUpdater(mod) {
       let okCount = 0;
       for (const cat of mod.CATEGORIES) {
         try {
-          const res = await fetchText(urls.calendar(mod.SECTOR, mod.SEASON_CODE, cat));
-          stats.fetched++;
+          const res = await fisFetch(urls.calendar(mod.SECTOR, mod.SEASON_CODE, cat));
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           let events;
           try { events = parseCalendar(res.text); } catch (e) {
@@ -72,7 +102,8 @@ export function makeFisUpdater(mod) {
           }
           okCount++;
         } catch (e) {
-          errors.push(`calendario ${cat}: ${e.message}`);
+          errors.push(blocked(e) ? e.message : `calendario ${cat}: ${e.message}`);
+          if (blocked(e)) break;
         }
       }
       if (okCount) {
@@ -85,9 +116,9 @@ export function makeFisUpdater(mod) {
 
     // 2) Dettaglio delle tappe (gare, orari, stato)
     for (const ev of pickEvents(events, st.detailsAt, now, budget.details)) {
+      if (ctx.state.fisBlock && now < ctx.state.fisBlock.until) break;
       try {
-        const res = await fetchText(urls.event(mod.SECTOR, ev.eventId, mod.SEASON_CODE));
-        stats.fetched++;
+        const res = await fisFetch(urls.event(mod.SECTOR, ev.eventId, mod.SEASON_CODE));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const details = parseEventDetails(res.text);
         const races = details.races.filter(mod.isRealRace).map((d) => mod.toRace(d, ev, ev.competition, now));
@@ -103,8 +134,14 @@ export function makeFisUpdater(mod) {
           byId.set(r.id, mergeRace(byId.get(r.id), r));
         }
       } catch (e) {
-        errors.push(`tappa ${ev.eventId}: ${e.message}`);
+        errors.push(blocked(e) ? e.message : `tappa ${ev.eventId}: ${e.message}`);
       }
+    }
+    // gare già partite di cui non abbiamo dati freschi: non restano "in programma"
+    for (const r of byId.values()) {
+      if (r.status !== 'scheduled' || r.timeTbc || !r.startUtc) continue;
+      const start = Date.parse(r.startUtc);
+      if (now >= start) byId.set(r.id, { ...r, status: now - start < 4 * 3600e3 ? 'live' : 'finished' });
     }
     // tappe annullate per intero
     for (const ev of events.filter((e) => e.cancelled)) {
@@ -113,10 +150,10 @@ export function makeFisUpdater(mod) {
 
     // 3) Risultati delle gare iniziate di recente
     for (const raceId of raceIdsNeedingResults([...byId.values()], now).slice(0, budget.results)) {
+      if (ctx.state.fisBlock && now < ctx.state.fisBlock.until) break;
       const id = `fis-${mod.SECTOR.toLowerCase()}-${raceId}`;
       try {
-        const res = await fetchText(urls.results(mod.SECTOR, raceId));
-        stats.fetched++;
+        const res = await fisFetch(urls.results(mod.SECTOR, raceId));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const parsed = (mod.parseResultsFor || parseResults)(res.text);
         if (!parsed) continue; // classifica non ancora pubblicata
@@ -125,14 +162,15 @@ export function makeFisUpdater(mod) {
         const result = mod.toResult(parsed, race, now);
         if (await putIfChanged(kv, KEYS.result(id), result)) stats.resultsWritten++;
       } catch (e) {
-        errors.push(`risultati ${raceId}: ${e.message}`);
+        errors.push(blocked(e) ? e.message : `risultati ${raceId}: ${e.message}`);
       }
     }
 
     // 4) Classifiche di Coppa: dopo nuovi risultati, altrimenti due volte al giorno
-    if (stats.resultsWritten > 0 || !st.standingsAt || now - st.standingsAt > STANDINGS_EVERY) {
+    const fisPaused = ctx.state.fisBlock && now < ctx.state.fisBlock.until;
+    if (!fisPaused && (stats.resultsWritten > 0 || !st.standingsAt || now - st.standingsAt > STANDINGS_EVERY)) {
       try {
-        const written = await updateStandings(mod, ctx, st, stats);
+        const written = await updateStandings(mod, { ...ctx, fisFetch }, st, stats);
         if (written) st.standingsAt = now;
       } catch (e) {
         errors.push(`classifiche: ${e.message}`);
@@ -146,8 +184,10 @@ export function makeFisUpdater(mod) {
 
     stats.pending = events.some((e) => !e.cancelled && !st.detailsAt[e.eventId]) ||
       races.some((r) => r.resultsAvailable && !r.hasResults && r.status === 'finished');
-    const ok = errors.length === 0 || stats.fetched > errors.length;
-    return { ok, error: errors.slice(0, 5).join(' | ') || undefined, stats };
+    // ok solo se almeno una richiesta è andata a buon fine (o non c'erano errori)
+    const ok = errors.length === 0 || stats.fetched > stats.failed;
+    const uniq = [...new Set(errors)];
+    return { ok, error: uniq.slice(0, 5).join(' | ') || undefined, stats };
   };
 }
 
@@ -164,10 +204,9 @@ async function updateStandings(mod, ctx, st, stats) {
   for (const [fisG, g, gLabel] of GENDERS) {
     let byCode = null;
     try {
-      const res = await fetchText(standingsUrl(mod.SECTOR, mod.SEASON_CODE, fisG));
-      stats.fetched++;
+      const res = await ctx.fisFetch(standingsUrl(mod.SECTOR, mod.SEASON_CODE, fisG));
       if (res.ok) byCode = parseCupStandings(res.text);
-    } catch { /* si tengono quelle salvate */ }
+    } catch (e) { if (e instanceof FisBlockedError) break; /* altrimenti si tengono quelle salvate */ }
     if (byCode) {
       fetchedAny = true;
       const codes = Object.keys(byCode).sort((a, b) => (a === 'ALL' ? -1 : b === 'ALL' ? 1 : 0));

@@ -204,7 +204,8 @@ const FHT_LABEL = 'Tournée dei 4 trampolini';
  * Classifica della Tournée dei 4 trampolini (Four Hills Tournament): FIS la pubblica
  * come "risultato" della pseudo-tappa "FIS Four Hills Tournament".
  */
-export async function extraStandings({ now, st, stats, prev }) {
+export async function extraStandings({ now, st, stats, prev, fisFetch }) {
+  const get = fisFetch || (async (u) => { const r = await fetchText(u); stats.fetched++; return r; });
   const fht = Object.values(st.specialEvents || {}).find((e) => /four hills/i.test(e.place));
   if (!fht) return [];
   const old = [...prev.values()].filter((x) => x.group === 'fourhills');
@@ -219,15 +220,13 @@ export async function extraStandings({ now, st, stats, prev }) {
   }
   const out = [];
   try {
-    const ev = await fetchText(urls.event(SECTOR, fht.eventId, SEASON_CODE));
-    stats.fetched++;
+    const ev = await get(urls.event(SECTOR, fht.eventId, SEASON_CODE));
     const races = ev.ok ? parseEventDetails(ev.text).races : [];
     for (const [fisG, g, gl] of [['M', 'M', 'Uomini'], ['W', 'F', 'Donne']]) {
       const race = races.find((r) => r.genders.length === 1 && r.genders[0] === fisG);
       let rows = [];
       if (race) {
-        const res = await fetchText(urls.results(SECTOR, race.raceId));
-        stats.fetched++;
+        const res = await get(urls.results(SECTOR, race.raceId));
         const parsed = res.ok ? parseJumpResults(res.text) : null;
         if (parsed) {
           const best = parsed.rows[0]?.points;
