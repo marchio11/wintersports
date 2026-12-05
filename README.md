@@ -11,6 +11,23 @@ Interfaccia in italiano, orari sempre in **ora italiana**.
 
 Piano completo, schema JSON e fonti dati: [PIANO.md](PIANO.md).
 
+## Dati FIS: relay tramite GitHub
+
+Dal 3 dicembre 2026 FIS risponde 403 alle richieste che partono dai server Cloudflare Workers (da altri
+indirizzi risponde normalmente). Per questo i dati di sci alpino, fondo e salto passano da qui:
+
+1. L'automazione `.github/workflows/fis-relay.yml` gira su GitHub (ogni 30 minuti, ma fuori dalle gare
+   scarica solo ogni ~3 ore), esegue `worker/scripts/fis-relay.mjs` e pubblica i dati già elaborati nel
+   ramo **`data`** (un solo commit, sovrascritto a ogni esecuzione).
+2. Il Worker (`FIS_MODE = "relay"`, `RELAY_BASE` in `wrangler.toml`) a ogni passaggio legge `manifest.json`
+   dal ramo `data` e copia nel KV solo i file cambiati, accettando soltanto le chiavi dei dati FIS.
+3. Se FIS rifiuta anche l'automazione, questa si ferma (pausa di 6, poi 12, poi 24 ore) e l'app mostra l'avviso.
+
+Per tornare alla modalità precedente (il Worker chiama FIS direttamente) basta impostare `FIS_MODE = "direct"`.
+Il pulsante "Aggiorna" dell'app copia i dati più recenti già pubblicati: non accelera il download da FIS.
+GitHub può disattivare le automazioni programmate dopo 60 giorni senza attività nel repository: in tal caso si
+riattivano con un clic dalla scheda *Actions*.
+
 ## Struttura
 
 ```

@@ -248,3 +248,4 @@ sicuro nell'ambiente (mai in chat). Passi manuali alternativi nel README.
 - **Biathlon**: fonte = sito ufficiale IBU biathlonworld.com (vedi §1). Se in futuro l'IBU concedesse una chiave API personale, basterà sostituire `worker/src/sources/biathlon.js`.
 - **Hosting**: PWA su **Cloudflare Pages** (`wintersports-marchio11.pages.dev`, collegato a GitHub come le altre webapp); dati e cron sul Worker `wintersports`.
 - **Deploy**: lo fa Claude con un API token Cloudflare fornito dall'utente.
+- **FIS dal 3/12/2026**: i server Cloudflare ricevono 403, GitHub e altri indirizzi no. I dati FIS (alpino, fondo, salto) vengono quindi scaricati da un'automazione GitHub e passati al Worker tramite il ramo `data` (vedi README, "Dati FIS: relay tramite GitHub"). Nessun travestimento: stesso identificativo dell'app, poche richieste distanziate, stop al primo 403/429.
