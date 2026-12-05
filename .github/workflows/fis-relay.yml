@@ -1,0 +1,62 @@
+# Scarica i dati FIS (sci alpino, fondo, salto) e li pubblica nel ramo `data`,
+# da cui il Worker Cloudflare li copia nel proprio database.
+# Motivo: dal 3 dicembre FIS rifiuta (403) le richieste che partono dai server Cloudflare.
+# Poche richieste, con pausa tra l'una e l'altra; se FIS rifiuta si ferma e riprova più tardi.
+name: Dati FIS
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Forza il download anche fuori dalle gare'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fis-relay.yml'
+      - 'worker/scripts/fis-relay.mjs'
+
+concurrency:
+  group: fis-relay
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Recupera i dati precedenti
+        run: |
+          mkdir -p data
+          if git fetch --depth=1 origin data:refs/remotes/origin/data; then
+            git archive origin/data | tar -x -C data
+          fi
+
+      - name: Scarica da FIS
+        id: relay
+        env:
+          FORCE: ${{ (github.event_name == 'push' || github.event.inputs.force == 'true') && '1' || '0' }}
+        run: node worker/scripts/fis-relay.mjs data
+
+      - name: Pubblica i dati
+        if: steps.relay.outputs.ran == 'true'
+        run: |
+          cd data
+          git init -q -b data
+          git config user.name "fis-relay"
+          git config user.email "fis-relay@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Dati FIS $(date -u +%FT%TZ)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/data

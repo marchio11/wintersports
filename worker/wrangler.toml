@@ -23,6 +23,8 @@ crons = ["*/30 * * * *"]
 [vars]
 BUDGET_RESULTS = "4"
 BUDGET_PROBES = "10"
+FIS_MODE = "relay"
+RELAY_BASE = "https://raw.githubusercontent.com/marchio11/wintersports/data"
 FIS_DETAILS = "3"
 FIS_RESULTS = "3"
 

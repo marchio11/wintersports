@@ -75,6 +75,18 @@ test('risultato sprint: batterie come classificati', () => {
   assert.deepEqual(res.columns, ['phase']);
 });
 
+test('sprint con sezioni "Final - Heat 1" (layout FIS di dicembre 2026): batterie come classificati', () => {
+  const p = cc.parseCcResults(fx('result-sprint-heats.html'));
+  assert.deepEqual(p.rows.slice(0, 2).map((r) => [r.rank, r.name, r.status, r.extra.phase]),
+    [[1, 'SVAHN Linn', null, 'Finale'], [2, 'DEL RIO Gina', null, 'Finale']]);
+  assert.deepEqual([p.rows[6].rank, p.rows[6].extra.phase], [7, 'Semifinale']);
+  assert.ok(p.rows.some((r) => r.extra.phase === 'Quarti di finale' && r.rank === 13));
+  assert.ok(p.rows.some((r) => r.extra.phase === 'Qualificazione' && r.rank === 30));
+  const dsq = p.rows.filter((r) => r.status);
+  assert.deepEqual(dsq.map((r) => [r.rank, r.status]), [[null, 'DSQ']]);
+  assert.equal(p.rows.filter((r) => r.rank).length, p.rows.length - 1);
+});
+
 test('risultato individuale e mass start', () => {
   const p = cc.parseCcResults(fx('result-interval.html'));
   assert.deepEqual([p.rows[0].rank, p.rows[0].name, p.rows[0].time, p.rows[0].gap], [1, 'KARLSSON Frida', '25:31.8', null]);

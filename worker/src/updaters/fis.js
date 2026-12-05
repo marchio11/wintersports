@@ -135,6 +135,9 @@ export function makeFisUpdater(mod) {
         }
       } catch (e) {
         errors.push(blocked(e) ? e.message : `tappa ${ev.eventId}: ${e.message}`);
+        // si segna comunque il tentativo: la tappa si riprova dopo la solita pausa (9 minuti se in corso, 1 giorno altrimenti),
+        // non a ogni passaggio. Con FIS che rifiuta (pausa) non si segna: si riprova appena riparte.
+        if (!blocked(e)) st.detailsAt[ev.eventId] = now;
       }
     }
     // gare già partite di cui non abbiamo dati freschi: non restano "in programma"
@@ -156,7 +159,13 @@ export function makeFisUpdater(mod) {
         const res = await fisFetch(urls.results(mod.SECTOR, raceId));
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const parsed = (mod.parseResultsFor || parseResults)(res.text);
-        if (!parsed) continue; // classifica non ancora pubblicata
+        if (!parsed) {
+          // classifica non ancora pubblicata; se la gara è vecchia e non si riesce a leggerla si smette di insistere
+          // (il controllo giornaliero della tappa rimette resultsAvailable e permette un nuovo tentativo)
+          const r = byId.get(id);
+          if (r && r.startUtc && now - Date.parse(r.startUtc) > 24 * 3600e3) byId.set(id, { ...r, resultsAvailable: false });
+          continue;
+        }
         const race = { ...byId.get(id), hasResults: true };
         byId.set(id, race);
         const result = mod.toResult(parsed, race, now);

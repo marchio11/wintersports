@@ -137,12 +137,14 @@ const SECTION_STATUS = [
 ];
 
 // intestazioni di sezione che indicano una fase della gara, non un ritiro
+// (FIS aggiunge a volte " - Heat N" alla dicitura: la sprint di Trondheim 2026 usa "Final - Heat 1")
+const HEAT = String.raw`(?:\s*-\s*heat\s*\d+)?`;
 const PHASES = [
-  [/^final$/i, 'Finale'],
-  [/^small final$/i, 'Finale B'],
-  [/^semi-?final$/i, 'Semifinale'],
-  [/^(1\/4 final|quarter-?final)$/i, 'Quarti di finale'],
-  [/^qualification$/i, 'Qualificazione'],
+  [new RegExp(`^final${HEAT}$`, 'i'), 'Finale'],
+  [new RegExp(`^small final${HEAT}$`, 'i'), 'Finale B'],
+  [new RegExp(`^semi-?final${HEAT}$`, 'i'), 'Semifinale'],
+  [new RegExp(`^(?:1/4 final|quarter-?final)${HEAT}$`, 'i'), 'Quarti di finale'],
+  [new RegExp(`^qualification${HEAT}$`, 'i'), 'Qualificazione'],
 ];
 
 function sectionStatus(title) {

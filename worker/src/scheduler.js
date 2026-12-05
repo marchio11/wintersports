@@ -2,6 +2,7 @@
 
 import { KEYS, ALL_SPORTS, SPORTS } from './schema.js';
 import { getJson } from './store.js';
+import { syncFromRelay, relayHealth } from './relay.js';
 import { romeDateKey } from './time.js';
 import { updateBiathlon } from './updaters/biathlon.js';
 import { makeFisUpdater } from './updaters/fis.js';
@@ -9,12 +10,19 @@ import * as alpine from './sources/fis/alpine.js';
 import * as jumping from './sources/fis/jumping.js';
 import * as crosscountry from './sources/fis/crosscountry.js';
 
-const UPDATERS = {
-  [SPORTS.BIATHLON]: updateBiathlon,
-  [SPORTS.ALPINE]: makeFisUpdater(alpine),
-  [SPORTS.JUMPING]: makeFisUpdater(jumping),
-  [SPORTS.CROSSCOUNTRY]: makeFisUpdater(crosscountry),
-};
+const FIS_SPORTS = [SPORTS.ALPINE, SPORTS.JUMPING, SPORTS.CROSSCOUNTRY];
+
+// FIS_MODE = "relay" (predefinito): i dati FIS arrivano dall'automazione GitHub (ramo `data`),
+// perché FIS rifiuta le richieste che partono da Cloudflare. "direct": il Worker chiama FIS da solo.
+function updatersFor(env) {
+  const all = {
+    [SPORTS.BIATHLON]: updateBiathlon,
+    [SPORTS.ALPINE]: makeFisUpdater(alpine),
+    [SPORTS.JUMPING]: makeFisUpdater(jumping),
+    [SPORTS.CROSSCOUNTRY]: makeFisUpdater(crosscountry),
+  };
+  return env.FIS_MODE === 'direct' ? all : { [SPORTS.BIATHLON]: all[SPORTS.BIATHLON] };
+}
 
 const QUIET_INTERVAL_MS = 3 * 3600e3 - 5 * 60e3; // fuori dalle gare: ogni ~3 ore
 export const MANUAL_MIN_INTERVAL_MS = 5 * 60e3;   // pulsante "Aggiorna": al massimo ogni 5 minuti
@@ -42,6 +50,19 @@ export function isRaceDay(races, now) {
 export async function runTick(env, { now = Date.now(), force = false, log = console.log } = {}) {
   const kv = env.KV;
   const state = await getJson(kv, KEYS.state, {});
+  const relayMode = env.FIS_MODE !== 'direct';
+
+  // Relay FIS: a ogni passaggio (costa una richiesta) si copiano i dati nuovi pubblicati su GitHub
+  let relay = null;
+  const health = await getJson(kv, KEYS.health, {});
+  if (relayMode) {
+    try { relay = await syncFromRelay({ kv, env, now, log }); } catch (e) { relay = { ok: false, error: e.message }; }
+    state.pending ||= {};
+    state.pending.relay = (relay?.pending || 0) > 0;
+    for (const sport of FIS_SPORTS) health[sport] = relayHealth(sport, relay, health[sport], now);
+    await kv.put(KEYS.health, JSON.stringify(health));
+  }
+
   const calendars = await Promise.all(ALL_SPORTS.map((s) => getJson(kv, KEYS.calendar(s), [])));
   const all = calendars.flat();
   const raceDay = isRaceDay(all, now);
@@ -59,10 +80,10 @@ export async function runTick(env, { now = Date.now(), force = false, log = cons
     fis: { details: Number(env.FIS_DETAILS || 3), results: Number(env.FIS_RESULTS || 3) },
   };
   state.pending ||= {};
-  const health = await getJson(kv, KEYS.health, {});
   const report = {};
+  if (relayMode) report.relay = { ok: relay?.ok !== false, error: relay?.error, stats: { copied: relay?.copied, pending: relay?.pending } };
 
-  for (const [sport, update] of Object.entries(UPDATERS)) {
+  for (const [sport, update] of Object.entries(updatersFor(env))) {
     try {
       const r = await update({ kv, now, state, budget, log });
       report[sport] = r;
