@@ -55,12 +55,15 @@ export async function runTick(env, { now = Date.now(), force = false, log = cons
   // Relay FIS: a ogni passaggio (costa una richiesta) si copiano i dati nuovi pubblicati su GitHub
   let relay = null;
   const health = await getJson(kv, KEYS.health, {});
+  // lo stato di salute si scrive una volta sola per passaggio e solo se è cambiato (il piano gratuito
+  // concede 1.000 scritture al giorno per tutto l'account Cloudflare)
+  const healthBefore = JSON.stringify(health);
+  const saveHealth = async () => { if (JSON.stringify(health) !== healthBefore) await kv.put(KEYS.health, JSON.stringify(health)); };
   if (relayMode) {
     try { relay = await syncFromRelay({ kv, env, now, log }); } catch (e) { relay = { ok: false, error: e.message }; }
     state.pending ||= {};
     state.pending.relay = (relay?.pending || 0) > 0;
     for (const sport of FIS_SPORTS) health[sport] = relayHealth(sport, relay, health[sport], now);
-    await kv.put(KEYS.health, JSON.stringify(health));
   }
 
   const calendars = await Promise.all(ALL_SPORTS.map((s) => getJson(kv, KEYS.calendar(s), [])));
@@ -71,6 +74,7 @@ export async function runTick(env, { now = Date.now(), force = false, log = cons
   // finché uno sport ha lavoro arretrato (es. primo scaricamento del calendario), lavora a ogni tick
   const bootstrapping = Object.values(state.pending || {}).some(Boolean) || !state.biathlon?.sweepDoneAt;
   if (!force && !raceWindow && !bootstrapping && state.lastWorkAt && now - state.lastWorkAt < QUIET_INTERVAL_MS) {
+    await saveHealth();
     return { skipped: true, raceDay, raceWindow };
   }
 
@@ -91,7 +95,7 @@ export async function runTick(env, { now = Date.now(), force = false, log = cons
       const prev = health[sport] || {};
       health[sport] = r.ok
         ? { ok: true, updatedAt: new Date(now).toISOString(), lastError: r.error || null }
-        : { ok: false, updatedAt: prev.updatedAt || null, error: r.error, errorAt: new Date(now).toISOString() };
+        : { ok: false, updatedAt: prev.updatedAt || null, error: r.error, errorAt: prev.ok === false && prev.error === r.error ? prev.errorAt : new Date(now).toISOString() };
     } catch (e) {
       // un errore imprevisto non deve mai cancellare l'ultimo dato valido
       report[sport] = { ok: false, error: e.message };
@@ -102,6 +106,6 @@ export async function runTick(env, { now = Date.now(), force = false, log = cons
 
   state.lastWorkAt = now;
   await kv.put(KEYS.state, JSON.stringify(state));
-  await kv.put(KEYS.health, JSON.stringify(health));
+  await saveHealth();
   return { skipped: false, raceDay, raceWindow, report };
 }

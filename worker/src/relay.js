@@ -40,28 +40,27 @@ export async function syncFromRelay({ kv, env, now = Date.now(), log = () => {} 
       errors.push(`${key}: ${e.message}`);
     }
   }
-  const changed = copied > 0 || stored.generatedAt !== manifest.generatedAt;
-  stored.generatedAt = manifest.generatedAt;
-  stored.health = manifest.health || {};
-  stored.fisBlock = manifest.fisBlock || null;
-  if (changed) await kv.put('meta:relay', JSON.stringify(stored));
+  // si salva (1 scrittura) solo l'elenco dei file copiati, e solo quando ne viene copiato qualcuno
+  if (copied > 0) await kv.put('meta:relay', JSON.stringify({ files: stored.files }));
   if (errors.length) log('relay errors', errors.join(' | '));
   return {
     ok: errors.length === 0, copied, pending: Math.max(0, todo.length - batchSize),
-    generatedAt: manifest.generatedAt, health: stored.health, error: errors.slice(0, 3).join(' | ') || undefined,
+    generatedAt: manifest.generatedAt, health: manifest.health || {}, error: errors.slice(0, 3).join(' | ') || undefined,
   };
 }
 
 /** Stato di salute di uno sport FIS, ricavato dal relay. */
 export function relayHealth(sport, relay, prev, now) {
-  const errorAt = new Date(now).toISOString();
+  const nowIso = new Date(now).toISOString();
+  // se l'errore è lo stesso del passaggio precedente si tiene la data originale (così lo stato non cambia e non si riscrive)
+  const stamp = (error) => (prev && prev.ok === false && prev.error === error ? prev.errorAt : nowIso);
   if (!relay || (relay.ok === false && !relay.generatedAt)) {
-    return { ok: false, updatedAt: prev?.updatedAt || null, error: `Impossibile leggere i dati FIS: ${relay?.error || 'nessuna risposta'}`, errorAt };
+    return { ok: false, updatedAt: prev?.updatedAt || null, error: `Impossibile leggere i dati FIS: ${relay?.error || 'nessuna risposta'}`, errorAt: stamp(`Impossibile leggere i dati FIS: ${relay?.error || 'nessuna risposta'}`) };
   }
   const h = relay.health?.[sport];
-  if (h && h.ok === false) return { ok: false, updatedAt: h.updatedAt || null, error: h.error, errorAt: h.errorAt || errorAt };
+  if (h && h.ok === false) return { ok: false, updatedAt: h.updatedAt || null, error: h.error, errorAt: h.errorAt || stamp(h.error) };
   if (now - Date.parse(relay.generatedAt) > STALE_AFTER_MS) {
-    return { ok: false, updatedAt: relay.generatedAt, error: 'Il download dei dati FIS non si aggiorna da più di 12 ore', errorAt };
+    return { ok: false, updatedAt: relay.generatedAt, error: 'Il download dei dati FIS non si aggiorna da più di 12 ore', errorAt: stamp('Il download dei dati FIS non si aggiorna da più di 12 ore') };
   }
   return { ok: true, updatedAt: h?.updatedAt || relay.generatedAt, lastError: h?.lastError || null };
 }

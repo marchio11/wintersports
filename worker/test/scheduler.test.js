@@ -58,3 +58,35 @@ test('classifiche biathlon calcolate dai punti WC (solo gare individuali di Copp
   const sprint = std.standings.find((s) => s.id === 'SP-F');
   assert.equal(sprint.rows[0].name, 'WIERER Dorothea');
 });
+
+test('scritture sul KV: in una giornata senza gare restano poche (limite gratuito: 1.000/giorno per tutto l\'account)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const cal = readFileSync(new URL('./fixtures/biathlon/calendar.html', import.meta.url), 'utf8');
+  const day0 = Date.parse('2027-03-25T00:00:00Z'); // nessuna gara in programma
+  const m = new Map();
+  let writes = 0;
+  const kv = {
+    async get(k, t) { const v = m.get(k); return v == null ? null : t === 'json' ? JSON.parse(v) : v; },
+    async put(k, v) { writes++; m.set(k, v); },
+  };
+  let now = day0;
+  const real = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      url = String(url);
+      if (url.includes('/manifest.json')) {
+        // l'automazione GitHub rigenera i dati ogni ~3 ore fuori dalle gare
+        const gen = new Date(Math.floor(now / (3 * H)) * 3 * H).toISOString();
+        const health = Object.fromEntries(['alpine', 'jumping', 'crosscountry'].map((s) => [s, { ok: true, updatedAt: gen }]));
+        return new Response(JSON.stringify({ generatedAt: gen, files: {}, health }));
+      }
+      if (url.endsWith('/calendar')) return new Response(cal);
+      return new Response('', { status: 500 });
+    };
+    m.set('meta:state', JSON.stringify({ lastWorkAt: day0 - 4 * H, pending: {}, biathlon: { sweepDoneAt: day0 - H, standingsAt: day0 - H } }));
+    for (let i = 0; i < 48; i++) { now = day0 + i * 30 * 60e3; await runTick({ KV: kv, FIS_MODE: 'relay', RELAY_BASE: 'https://relay.test/data' }, { now, log: () => {} }); }
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.ok(writes <= 25, `troppe scritture in una giornata tranquilla: ${writes}`);
+});
